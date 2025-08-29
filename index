@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8" />
+  <title>Bilgi Küresi — Ülkeleri Bul (Stabil Sürüm)</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    html, body { height: 100%; margin: 0; background: radial-gradient(1200px 600px at 70% -10%, #0b132b 0%, #000814 60%); font-family: system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, "Apple Color Emoji", "Segoe UI Emoji"; color: #e6edf3; overflow: hidden; }
+    #scene { position: absolute; inset: 0; }
+    .hud { position: fixed; top: 12px; left: 12px; display: flex; gap: 10px; flex-wrap: wrap; align-items: center; z-index: 10; }
+    .hud .card { background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); border-radius: 14px; padding: 10px 14px; }
+    .btn { cursor: pointer; background: linear-gradient(135deg, #4cc9f0, #4361ee); color: white; border: 0; border-radius: 12px; padding: 8px 12px; font-weight: 700; }
+    .btn:disabled { opacity: 0.6; cursor: not-allowed; }
+    .question { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: rgba(10, 14, 24, 0.75); border: 1px solid rgba(255,255,255,0.12); border-radius: 14px; padding: 10px 14px; }
+    .toast { position: fixed; top: 50%; left: 50%; transform: translate(-50%,-50%); background: rgba(0,0,0,0.8); padding: 10px 14px; border-radius: 10px; color:#fff; display:none; }
+    .toast.show { display:block; }
+    .overlay { position: absolute; inset: 0; display:flex; justify-content:center; align-items:center; background: rgba(0,0,0,0.6); }
+    .panel { background:#111; padding:20px; border-radius:12px; color:#fff; text-align:center; }
+    .status { font-size:12px; margin-top:10px; text-align:left; max-height:120px; overflow:auto; background:#222; padding:8px; border-radius:6px; }
+  </style>
+</head>
+<body>
+  <div id="scene"></div>
+  <div class="hud">
+    <div class="card">Puan: <span id="score">0</span></div>
+    <div class="card">Soru: <span id="qno">-</span></div>
+    <button class="btn" id="skipBtn" disabled>Pas Geç</button>
+    <button class="btn" id="recenterBtn" disabled>Ortala</button>
+  </div>
+  <div class="question"><h2 id="questionText">Veriler yükleniyor…</h2></div>
+  <div class="overlay" id="startOverlay">
+    <div class="panel">
+      <h1>Bilgi Küresi 🌍</h1>
+      <p><b>Doğru</b>: +3 · <b>Komşu</b>: +2 · <b>Farklı kıta</b>: +0.5</p>
+      <button class="btn" id="bigStartBtn" disabled>Oyuna Başla</button>
+      <div class="status" id="statusBox"><b>Durum:</b> Yükleniyor…</div>
+    </div>
+  </div>
+  <div class="toast" id="toast"></div>
+
+  <!-- kütüphaneler -->
+  <script src="https://cdn.jsdelivr.net/npm/three@0.159.0/build/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three-globe@2.30.1/dist/three-globe.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@turf/turf@6/turf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.159.0/examples/js/controls/OrbitControls.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/topojson-client@3/dist/topojson-client.min.js"></script>
+
+  <script>
+    // --- oyunun JS kodları (stabil sürüm) ---
+    const qText=document.getElementById('questionText');
+    const scoreEl=document.getElementById('score');
+    const qnoEl=document.getElementById('qno');
+    const skipBtn=document.getElementById('skipBtn');
+    const recenterBtn=document.getElementById('recenterBtn');
+    const bigStartBtn=document.getElementById('bigStartBtn');
+    const startOverlay=document.getElementById('startOverlay');
+    const toast=document.getElementById('toast');
+    const statusBox=document.getElementById('statusBox');
+    function logStatus(m){statusBox.innerHTML+="<br>"+m;statusBox.scrollTop=statusBox.scrollHeight;}
+    let width=window.innerWidth,height=window.innerHeight;
+    const renderer=new THREE.WebGLRenderer({antialias:true,alpha:true});
+    renderer.setSize(width,height);
+    document.getElementById('scene').appendChild(renderer.domElement);
+    const scene=new THREE.Scene();
+    const camera=new THREE.PerspectiveCamera(45,width/height,0.1,2000);
+    camera.position.z=280;
+    const controls=new THREE.OrbitControls(camera,renderer.domElement);
+    controls.enableDamping=true;
+    const light=new THREE.AmbientLight(0xffffff,0.6);scene.add(light);
+    const dir=new THREE.DirectionalLight(0xffffff,0.8);dir.position.set(-100,50,130);scene.add(dir);
+    const globe=new ThreeGlobe()
+      .globeImageUrl('https://unpkg.com/three-globe/example/img/earth-blue-marble.jpg')
+      .bumpImageUrl('https://unpkg.com/three-globe/example/img/earth-topology.png')
+      .showGraticules(true)
+      .polygonAltitude(0.01)
+      .onPolygonClick(handleClick);
+    scene.add(globe);
+    let countries=[],currentTarget=null,score=0,qno=0,running=false,dataReady=false;
+    const capitals={"turkey":"Ankara","australia":"Canberra","japan":"Tokyo"};
+    const special={"turkey":"Tarkan'ın ülkesi?","australia":"Kanguru ülkesi?","japan":"Atom bombası atılan ülke?"};
+    function centroid(feat){const c=turf.centroid(feat).geometry.coordinates;return{lat:c[1],lng:c[0]};}
+    function getId(f){return f.properties.name;}
+    function setQuestion(t){qText.textContent=t;qnoEl.textContent=qno;}
+    function nextQ(){currentTarget=countries[Math.floor(Math.random()*countries.length)];qno++;const n=getId(currentTarget).toLowerCase();let q="Hangi ülke? "+getId(currentTarget);if(special[n])q=Math.random()<.3?special[n]:q;if(capitals[n]&&Math.random()<.7)q="Başkenti "+capitals[n]+" olan ülke?";setQuestion(q);}
+    function handleClick(f){if(!running)return;const sel=getId(f).toLowerCase();const tgt=getId(currentTarget).toLowerCase();let pts=0;if(sel===tgt){pts=3;show("Doğru! +3");}else{pts=0;show("Yanlış");}score+=pts;scoreEl.textContent=score;setTimeout(nextQ,1000);}
+    function show(m){toast.textContent=m;toast.classList.add("show");setTimeout(()=>toast.classList.remove("show"),800);}
+    function start(){running=true;startOverlay.style.display="none";score=0;qno=0;scoreEl.textContent=0;nextQ();}
+    bigStartBtn.onclick=start;skipBtn.onclick=nextQ;recenterBtn.onclick=()=>globe.pointOfView({lat:20,lng:0,altitude:2},1000);
+    async function load(){logStatus("Harita indiriliyor...");const topo=await fetch("https://unpkg.com/world-atlas@2/countries-110m.json").then(r=>r.json());const names=await fetch("https://unpkg.com/world-atlas@2/countries-110m.tsv").then(r=>r.text());const nameById={};names.trim().split(/\n/).forEach(l=>{const p=l.split("\t");nameById[p[0]]=p[1];});const geo=topojson.feature(topo,topo.objects.countries).features;geo.forEach(f=>{f.properties.name=nameById[f.id]||f.id;});countries=geo.filter(f=>f.properties.name!=="Antarctica");globe.polygonsData(countries);dataReady=true;bigStartBtn.disabled=false;skipBtn.disabled=false;recenterBtn.disabled=false;qText.textContent="Hazırsan başla!";logStatus("Hazır");}
+    load();
+    (function anim(){requestAnimationFrame(anim);controls.update();renderer.render(scene,camera);})();
+  </script>
+</body>
+</html>
